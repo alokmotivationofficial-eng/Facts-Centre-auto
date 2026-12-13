@@ -26,7 +26,8 @@ jobs:
       - name: Install FFmpeg & Devanagari Fonts
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-noto-core libraqm0
+          sudo apt-get install -y ffmpeg fontconfig fonts-noto-core fonts-noto-extra libraqm0
+          fc-cache -fv
 
       - name: Install Python Packages
         run: |
@@ -37,8 +38,10 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
           MAKE_WEBHOOK_URL: ${{ secrets.MAKE_WEBHOOK_URL }}
           WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
+          MAKE_WEBHOOK: ${{ secrets.MAKE_WEBHOOK }}
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
           YOUTUBE_CHANNEL_ID: ${{ secrets.YOUTUBE_CHANNEL_ID }}
         run: |
@@ -58,13 +61,21 @@ jobs:
           import numpy as np
           import requests
           import edge_tts
-          from PIL import Image, ImageDraw, ImageFont, ImageFilter
+          from PIL import Image, ImageDraw, ImageFont
 
           # ==========================================
-          # 1. CONFIGURATION & 20 MANDATORY CATEGORIES
+          # 1. CONFIGURATION & 20 OFFICIAL CATEGORIES
           # ==========================================
-          GEMINI_KEY = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-          WEBHOOK_URL = os.environ.get("MAKE_WEBHOOK_URL") or os.environ.get("WEBHOOK_URL")
+          GEMINI_KEY = (
+              os.environ.get("GEMINI_API_KEY")
+              or os.environ.get("GOOGLE_API_KEY")
+              or os.environ.get("GEMINI_KEY")
+          )
+          WEBHOOK_URL = (
+              os.environ.get("MAKE_WEBHOOK_URL")
+              or os.environ.get("WEBHOOK_URL")
+              or os.environ.get("MAKE_WEBHOOK")
+          )
           YT_API_KEY = os.environ.get("YOUTUBE_API_KEY", "").strip()
           YT_CHANNEL_ID = os.environ.get("YOUTUBE_CHANNEL_ID", "").strip()
 
@@ -99,22 +110,17 @@ jobs:
           BRAIN_FILE = "ceo_brain.json"
 
           # ==========================================
-          # 2. SCHEDULE CALCULATOR (PRIME-TIME IST)
+          # 2. SCHEDULE CALCULATOR (SUNDAY 7:00 PM IST)
           # ==========================================
           def get_next_schedule_iso():
               ist = timezone(timedelta(hours=5, minutes=30))
               now_ist = datetime.now(ist)
-              # Target: Upcoming Sunday 7:00 PM IST (19:00)
               days_ahead = (6 - now_ist.weekday()) % 7
               target_ist = now_ist.replace(hour=19, minute=0, second=0, microsecond=0) + timedelta(days=days_ahead)
-              # Agar aaj Sunday hai aur 6:30 PM IST nikal chuka hai, toh agla 6:30 AM ya 7:00 PM slot lo
               if target_ist <= now_ist + timedelta(minutes=25):
-                  morning_slot = (now_ist + timedelta(days=1)).replace(hour=6, minute=30, second=0, microsecond=0)
                   evening_slot = now_ist.replace(hour=19, minute=0, second=0, microsecond=0)
-                  if evening_slot > now_ist + timedelta(minutes=25):
-                      target_ist = evening_slot
-                  else:
-                      target_ist = morning_slot
+                  morning_slot = (now_ist + timedelta(days=1)).replace(hour=6, minute=30, second=0, microsecond=0)
+                  target_ist = evening_slot if evening_slot > now_ist + timedelta(minutes=25) else morning_slot
               target_utc = target_ist.astimezone(timezone.utc)
               return target_utc.strftime("%Y-%m-%dT%H:%M:%SZ"), target_ist.strftime("%d %b %Y, %I:%M %p IST")
 
@@ -132,7 +138,6 @@ jobs:
                   "channel_name": "Facts Centre",
                   "total_videos": 0,
                   "category_scores": {cat: 10.0 for cat in CATEGORIES},
-                  "cooldown_categories": {},
                   "history": [],
                   "best_performing_patterns": [],
                   "weak_patterns": []
@@ -153,11 +158,11 @@ jobs:
                       f"&channelId={YT_CHANNEL_ID}&maxResults=15&order=date&type=video&key={YT_API_KEY}"
                   )
                   s_res = requests.get(search_url, timeout=20).json()
-                  items = s_res.get("items", [])
-                  if not items:
-                      return brain
-
-                  vid_ids = [it["id"]["videoId"] for it in items if "videoId" in it.get("id", {})]
+                  vid_ids = [
+                      it["id"]["videoId"]
+                      for it in s_res.get("items", [])
+                      if "videoId" in it.get("id", {})
+                  ]
                   if not vid_ids:
                       return brain
 
@@ -186,12 +191,11 @@ jobs:
                           f"{t} ({vw} views)" for _, vw, t in scored_videos[-2:]
                       ]
 
-                  # Match history topics with live stats to adjust category weights
                   for h in brain.get("history", []):
                       h_title = h.get("title", "").lower()
                       cat = h.get("category")
                       if cat in brain["category_scores"]:
-                          for sc, vw, yt_t in scored_videos:
+                          for _, vw, yt_t in scored_videos:
                               if any(w in yt_t.lower() for w in h_title.split()[:3] if len(w) > 3):
                                   if vw >= 1000:
                                       brain["category_scores"][cat] = min(25.0, brain["category_scores"][cat] + 2.5)
@@ -206,42 +210,86 @@ jobs:
               scores = brain.get("category_scores", {})
               recent_cats = [h.get("category") for h in brain.get("history", [])[-4:]]
               eligible = [c for c in CATEGORIES if c not in recent_cats] or CATEGORIES
-
-              # 75% top-weighted category, 25% fresh exploration
               if random.random() < 0.75:
                   weights = [max(1.0, scores.get(c, 10.0)) for c in eligible]
                   return random.choices(eligible, weights=weights, k=1)[0]
               return random.choice(eligible)
 
           # ==========================================
-          # 4. GEMINI API HELPER (3-PASS CEO PIPELINE)
+          # 4. GEMINI 3.0 API HELPER (WITH AUTO-FALLBACK)
           # ==========================================
+          def discover_available_flash_models():
+              try:
+                  url = f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_KEY}"
+                  r = requests.get(url, timeout=20)
+                  if r.status_code == 200:
+                      found = []
+                      for m in r.json().get("models", []):
+                          name = m.get("name", "").replace("models/", "")
+                          methods = m.get("supportedGenerationMethods", [])
+                          if "generateContent" in methods and "flash" in name.lower():
+                              found.append(name)
+                      found.sort(reverse=True)
+                      return found
+              except Exception:
+                  pass
+              return []
+
+          def parse_clean_json(raw_txt):
+              cleaned = raw_txt.strip()
+              cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+              cleaned = re.sub(r"\s*```$", "", cleaned)
+              return json.loads(cleaned)
+
           def call_gemini_json(prompt, temperature=0.75):
-              models = ["gemini-2.5-flash", "gemini-2.0-flash"]
-              last_err = None
-              for model in models:
-                  url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
-                  payload = {
-                      "contents": [{"parts": [{"text": prompt}]}],
-                      "generationConfig": {
-                          "temperature": temperature,
-                          "responseMimeType": "application/json"
+              models = ["gemini-3.0-flash", "gemini-2.5-flash"]
+              tried = set()
+              errors = []
+
+              def try_model_list(model_list):
+                  for model in model_list:
+                      if model in tried:
+                          continue
+                      tried.add(model)
+                      url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
+                      payload = {
+                          "contents": [{"parts": [{"text": prompt}]}],
+                          "generationConfig": {
+                              "temperature": temperature,
+                              "responseMimeType": "application/json"
+                          }
                       }
-                  }
-                  for attempt in range(3):
-                      try:
-                          res = requests.post(url, json=payload, timeout=60)
-                          if res.status_code == 200:
-                              raw_txt = res.json()["candidates"][0]["content"]["parts"][0]["text"]
-                              return json.loads(raw_txt)
-                          last_err = f"{model} HTTP {res.status_code}: {res.text[:200]}"
-                      except Exception as e:
-                          last_err = str(e)
-                      time.sleep(3 * (attempt + 1))
-              raise RuntimeError(f"Gemini API failed: {last_err}")
+                      for attempt in range(3):
+                          try:
+                              res = requests.post(url, json=payload, timeout=60)
+                              if res.status_code == 200:
+                                  raw_txt = res.json()["candidates"][0]["content"]["parts"][0]["text"]
+                                  print(f"Gemini success using model: {model}")
+                                  return parse_clean_json(raw_txt)
+                              err_msg = f"{model} HTTP {res.status_code}: {res.text[:220]}"
+                              errors.append(err_msg)
+                              if res.status_code == 404:
+                                  break
+                          except Exception as e:
+                              errors.append(f"{model} exc: {e}")
+                          time.sleep(2 * (attempt + 1))
+                  return None
+
+              result = try_model_list(models)
+              if result is not None:
+                  return result
+
+              discovered = discover_available_flash_models()
+              if discovered:
+                  print("Auto-discovered Gemini models:", discovered)
+                  result = try_model_list(discovered)
+                  if result is not None:
+                      return result
+
+              raise RuntimeError(f"Gemini API failed across models: {' | '.join(errors[-3:])}")
 
           def generate_ceo_episode(brain, selected_category):
-              past_topics = [h.get("topic", "") for h in brain.get("history", [])[-40:]]
+              past_topics = [h.get("topic", "") for h in brain.get("history", [])[-50:]]
               winners = brain.get("best_performing_patterns", [])
               losers = brain.get("weak_patterns", [])
 
@@ -268,8 +316,8 @@ jobs:
              - Each `hindi_label` must be a short, punchy 2 to 4 word label in clean Hindi (Devanagari) summarizing that visual beat.
           6. PACKAGING & THUMBNAIL:
              - `title`: High-CTR curiosity title (Hindi/Hinglish, max 60 chars) ending with `#Shorts`.
-             - `description`: 2-line curiosity hook + brief scientific summary + "Subscribe to Facts Centre for verified daily/weekly science!" + 6 relevant hashtags.
-             - `tags`: 15 high-volume Hindi & English YouTube search tags.
+             - `description`: 2-line curiosity hook + brief scientific summary + "Subscribe to Facts Centre for verified weekly science!" + 6 relevant hashtags.
+             - `tags`: 15 high-volume Hindi & English YouTube search tags including "Facts Centre".
              - `thumbnail_prompt`: Detailed English prompt for a dramatic, ultra-high-contrast 3D thumbnail image (no embedded text).
              - `thumbnail_text`: 3 to 4 bold words in Hindi/Hinglish for the thumbnail banner.
 
@@ -288,13 +336,12 @@ jobs:
             "thumbnail_text": "हैरान कर देने वाला सच!",
             "title": "Catchy Title Here #Shorts",
             "description": "Full SEO description...",
-            "tags": ["facts centre", "science facts in hindi", "..."]
+            "tags": ["Facts Centre", "science facts in hindi", "..."]
           }}
           """
 
               draft = call_gemini_json(ceo_prompt, temperature=0.8)
 
-              # PASS 3: CEO QUALITY CRITIC & REWRITE GATE
               critic_prompt = f"""
           You are the strict Quality Assurance Auditor for 'Facts Centre'.
           Audit this draft script and packaging against ALL rules:
@@ -309,8 +356,7 @@ jobs:
 
           If ANYTHING can be made sharper, more viral, clearer, or more accurate, rewrite and return the upgraded JSON in the EXACT same schema. Ensure `scenes` has 10 items.
           """
-              final_data = call_gemini_json(critic_prompt, temperature=0.55)
-              return final_data
+              return call_gemini_json(critic_prompt, temperature=0.55)
 
           # ==========================================
           # 5. STUDIO VOICEOVER + CINEMA BGM & SFX MIX
@@ -327,19 +373,16 @@ jobs:
 
               asyncio.run(synthesize_voice(narration_text, raw_mp3))
 
-              # Convert to clean 44.1kHz stereo WAV
               subprocess.run([
                   "ffmpeg", "-y", "-i", raw_mp3,
                   "-ar", "44100", "-ac", "2", voice_wav
               ], check=True)
 
-              dur_str = subprocess.check_output([
+              dur = float(subprocess.check_output([
                   "ffprobe", "-v", "error", "-show_entries", "format=duration",
                   "-of", "default=noprint_wrappers=1:nokey=1", voice_wav
-              ]).decode().strip()
-              dur = float(dur_str)
+              ]).decode().strip())
 
-              # Guarantee <= 58.5s for YouTube Shorts strict limit
               if dur > 58.5:
                   speed = min(1.15, dur / 57.5)
                   fast_wav = "/tmp/voice_fast.wav"
@@ -359,7 +402,6 @@ jobs:
               n_samples = int(total_dur * sr)
               t = np.linspace(0, total_dur, n_samples, endpoint=False)
 
-              # Cinema ambient mystery drone pad (-27 dB subtle tension)
               pad = (
                   0.55 * np.sin(2 * np.pi * 55.0 * t) +
                   0.30 * np.sin(2 * np.pi * 82.41 * t) +
@@ -368,7 +410,6 @@ jobs:
               lfo = 0.75 + 0.25 * np.sin(2 * np.pi * 0.15 * t)
               bgm = 0.042 * pad * lfo
 
-              # Subtle whoosh/sub-pulse at every scene transition
               scene_step = total_dur / max(1, num_scenes)
               for i in range(1, num_scenes):
                   cut_t = i * scene_step
@@ -388,7 +429,6 @@ jobs:
                   wf.setframerate(sr)
                   wf.writeframes(pcm.tobytes())
 
-              # Mix crystal-clear narration + ambient BGM/SFX
               subprocess.run([
                   "ffmpeg", "-y",
                   "-i", voice_wav,
@@ -405,19 +445,50 @@ jobs:
           # ==========================================
           # 6. 3D VISUALS, DEVANAGARI LABELS & THUMBNAIL
           # ==========================================
-          def get_hindi_font(size):
-              candidates = [
+          def find_devanagari_font_path():
+              try:
+                  out = subprocess.check_output(["fc-list", ":lang=hi", "file"]).decode()
+                  for line in out.splitlines():
+                      path = line.split(":")[0].strip()
+                      if "Bold" in path and os.path.exists(path):
+                          return path
+                  for line in out.splitlines():
+                      path = line.split(":")[0].strip()
+                      if os.path.exists(path):
+                          return path
+              except Exception:
+                  pass
+              for fallback in [
                   "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Bold.ttf",
                   "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf",
                   "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-              ]
-              for path in candidates:
-                  if os.path.exists(path):
-                      try:
-                          return ImageFont.truetype(path, size)
-                      except Exception:
-                          pass
+              ]:
+                  if os.path.exists(fallback):
+                      return fallback
+              return None
+
+          DEVANAGARI_FONT_PATH = find_devanagari_font_path()
+
+          def get_hindi_font(size):
+              if DEVANAGARI_FONT_PATH:
+                  try:
+                      return ImageFont.truetype(DEVANAGARI_FONT_PATH, size)
+                  except Exception:
+                      pass
               return ImageFont.load_default()
+
+          def draw_hindi_safe(draw, xy, text, font, fill, stroke_width=0, stroke_fill=None):
+              try:
+                  draw.text(
+                      xy, text, font=font, fill=fill,
+                      stroke_width=stroke_width, stroke_fill=stroke_fill,
+                      language="hi"
+                  )
+              except Exception:
+                  draw.text(
+                      xy, text, font=font, fill=fill,
+                      stroke_width=stroke_width, stroke_fill=stroke_fill
+                  )
 
           def fetch_3d_image(prompt_text, width, height, seed):
               enhanced = (
@@ -438,11 +509,11 @@ jobs:
                               with open(tmp_path, "wb") as f:
                                   f.write(r.content)
                               img = Image.open(tmp_path).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+                              time.sleep(1.2)
                               return img
                       except Exception:
                           time.sleep(2)
 
-              # Rich 3D-style deep cosmic/scientific fallback (never plain flat blue)
               y_grad = np.linspace(0, 1, height)[:, None]
               x_grad = np.linspace(-1, 1, width)[None, :]
               r_dist = np.sqrt((x_grad * 0.8) ** 2 + ((y_grad - 0.42) * 1.4) ** 2)
@@ -481,7 +552,6 @@ jobs:
               W, H = 1080, 1920
               frame = base_img.copy().convert("RGBA")
 
-              # Top & bottom dark cinema gradients for high text readability
               overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
               ov_draw = ImageDraw.Draw(overlay)
               for y in range(260):
@@ -491,18 +561,16 @@ jobs:
                   alpha = int(215 * ((y - (H - 520)) / 520))
                   ov_draw.line([(0, y), (W, y)], fill=(5, 8, 18, alpha))
 
-              # Top Channel Badge: FACTS CENTRE
               font_brand = get_hindi_font(32)
               ov_draw.rounded_rectangle([340, 85, 740, 148], radius=30, fill=(10, 15, 30, 210), outline=(255, 200, 40, 230), width=3)
               b_box = ov_draw.textbbox((0, 0), "FACTS CENTRE", font=font_brand)
               bw = b_box[2] - b_box[0]
               ov_draw.text(((W - bw) // 2, 97), "FACTS CENTRE", font=font_brand, fill=(255, 215, 50, 255))
 
-              # Clean Hindi Visual Label Pill
               if hindi_label:
                   font_lbl = get_hindi_font(54)
                   lines = wrap_hindi_text(ov_draw, hindi_label, font_lbl, 900)[:2]
-                  total_h = len(lines) * 72 + 34
+                  total_h = len(lines) * 74 + 34
                   box_top = H - 360 - total_h // 2
                   ov_draw.rounded_rectangle(
                       [70, box_top, W - 70, box_top + total_h],
@@ -515,7 +583,8 @@ jobs:
                   for line in lines:
                       lbox = ov_draw.textbbox((0, 0), line, font=font_lbl)
                       lw = lbox[2] - lbox[0]
-                      ov_draw.text(
+                      draw_hindi_safe(
+                          ov_draw,
                           ((W - lw) // 2, curr_y),
                           line,
                           font=font_lbl,
@@ -523,7 +592,7 @@ jobs:
                           stroke_width=3,
                           stroke_fill=(0, 0, 0, 255)
                       )
-                      curr_y += 72
+                      curr_y += 74
 
               composed = Image.alpha_composite(frame, overlay).convert("RGB")
               composed.save(out_png, "PNG")
@@ -539,19 +608,18 @@ jobs:
                   alpha = int(225 * ((y - H // 2) / (H // 2)))
                   draw.line([(0, y), (W, y)], fill=(0, 0, 0, alpha))
 
-              # FACTS CENTRE Badge
               f_badge = get_hindi_font(30)
               draw.rounded_rectangle([40, 35, 360, 92], radius=18, fill=(220, 20, 40, 240), outline=(255, 220, 60, 255), width=3)
               draw.text((66, 46), "FACTS CENTRE", font=f_badge, fill=(255, 255, 255, 255))
 
-              # Bold Curiosity Hook Text
               f_hook = get_hindi_font(76)
               lines = wrap_hindi_text(draw, thumb_text, f_hook, 1160)[:2]
               y_pos = H - 230 if len(lines) == 2 else H - 150
               for line in lines:
                   lbox = draw.textbbox((0, 0), line, font=f_hook)
                   lw = lbox[2] - lbox[0]
-                  draw.text(
+                  draw_hindi_safe(
+                      draw,
                       ((W - lw) // 2, y_pos),
                       line,
                       font=f_hook,
@@ -578,14 +646,16 @@ jobs:
                   clip_mp4 = f"/tmp/clip_{idx}.mp4"
                   render_scene_frame(raw_img, sc.get("hindi_label", ""), frame_png)
 
-                  # Alternate dynamic 3D Ken Burns zoom-in & zoom-out motion
-                  if idx % 2 == 0:
+                  mode = idx % 3
+                  if mode == 0:
                       zp = f"zoompan=z='min(zoom+0.0009,1.14)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps={fps}"
-                  else:
+                  elif mode == 1:
                       zp = f"zoompan=z='if(lte(zoom,1.0),1.14,max(1.001,zoom-0.0009))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps={fps}"
+                  else:
+                      zp = f"zoompan=z='1.10':x='(iw-iw/zoom)*(on/{frames})':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps={fps}"
 
                   subprocess.run([
-                      "ffmpeg", "-y", "-loop", "1", "-i", frame_png,
+                      "ffmpeg", "-y", "-i", frame_png,
                       "-vf", zp,
                       "-t", f"{scene_dur:.3f}",
                       "-c:v", "libx264", "-preset", "medium", "-crf", "19",
@@ -616,10 +686,9 @@ jobs:
               ], check=True)
 
           # ==========================================
-          # 7. MULTI-HOST FILE UPLOADER (RELIABLE URL)
+          # 7. MULTI-HOST FILE UPLOADER
           # ==========================================
           def upload_public_file(filepath):
-              # 1. Catbox.moe
               try:
                   with open(filepath, "rb") as f:
                       r = requests.post(
@@ -633,7 +702,6 @@ jobs:
               except Exception as e:
                   print("Catbox upload retry:", e)
 
-              # 2. Litterbox (72h temporary high-speed CDN)
               try:
                   with open(filepath, "rb") as f:
                       r = requests.post(
@@ -647,11 +715,9 @@ jobs:
               except Exception as e:
                   print("Litterbox upload retry:", e)
 
-              # 3. Tmpfiles.org fallback
               with open(filepath, "rb") as f:
                   r = requests.post("https://tmpfiles.org/api/v1/upload", files={"file": f}, timeout=90)
-              data = r.json()
-              raw_url = data["data"]["url"]
+              raw_url = r.json()["data"]["url"]
               return raw_url.replace("tmpfiles.org/", "tmpfiles.org/dl/")
 
           # ==========================================
@@ -714,7 +780,6 @@ jobs:
               wh_res = requests.post(WEBHOOK_URL, json=payload, timeout=45)
               print(f"Make.com Response ({wh_res.status_code}): {wh_res.text}")
 
-              # Update CEO Brain Memory
               brain["total_videos"] = brain.get("total_videos", 0) + 1
               brain.setdefault("history", []).append({
                   "date_ist": datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%Y-%m-%d %H:%M"),
@@ -738,4 +803,5 @@ jobs:
           git config user.email "ceo@factscentre.auto"
           git add ceo_brain.json || true
           git commit -m "chore(ceo): update brain memory and topic analytics" || true
+          git pull --rebase || true
           git push || true
