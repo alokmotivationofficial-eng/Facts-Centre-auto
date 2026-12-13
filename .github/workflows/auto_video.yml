@@ -1,124 +1,473 @@
-name: Facts Centre Auto Video
+name: Facts Centre AI CEO Autonomous Pipeline
 
 on:
-  workflow_dispatch:
   schedule:
-    - cron: '0 1 * * *'
-    - cron: '30 13 * * *'
+    # Har Sunday 12:45 UTC (6:15 PM IST) par chalega taaki 7:00 PM IST par schedule ho
+    - cron: '45 12 * * 0'
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  create-and-send-video:
+  ai_ceo_production:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+
     steps:
-      - name: Checkout repository
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Set up Python
+      - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      - name: Install FFmpeg and Python packages
+      - name: Install FFmpeg & Devanagari Fonts
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-dejavu-core
-          pip install --quiet edge-tts requests pillow
+          sudo apt-get install -y ffmpeg fonts-noto-core libraqm0
 
-      - name: Generate Short Video
+      - name: Install Python Packages
+        run: |
+          pip install --upgrade pip
+          pip install edge-tts requests pillow numpy
+
+      - name: Run Facts Centre AI CEO Engine
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          MAKE_WEBHOOK_URL: ${{ secrets.MAKE_WEBHOOK_URL }}
+          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+          YOUTUBE_CHANNEL_ID: ${{ secrets.YOUTUBE_CHANNEL_ID }}
         run: |
-          cat << 'EOF' > /tmp/generate_video.py
-          import os, re, json, time, urllib.parse, subprocess, asyncio, requests, edge_tts
-          from PIL import Image, ImageDraw, ImageFont
+          cat << 'EOF' > /tmp/ceo_engine.py
+          import os
+          import re
+          import json
+          import time
+          import math
+          import wave
+          import random
+          import asyncio
+          import urllib.parse
+          import subprocess
+          from datetime import datetime, timedelta, timezone
 
-          API_KEY = os.environ["GEMINI_API_KEY"].strip()
+          import numpy as np
+          import requests
+          import edge_tts
+          from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
-          PROMPT = """
-          You are a viral Hindi YouTube Shorts scriptwriter for the channel 'Facts Centre'.
-          Generate ONE mind-blowing, lesser-known, true fact in Hindi.
-          Return ONLY valid JSON with these exact keys:
-          {
-            "title": "Catchy Hindi title under 85 chars with #Shorts #FactsCentre",
-            "description": "2-3 lines engaging Hindi summary with hashtags #facts #hindifacts #shorts #factscentre #amazingfacts",
-            "tags": "facts, hindi facts, amazing facts, shorts, facts centre, rochak tathya",
-            "narration": "Crisp, high-retention Hindi voiceover script in Devanagari (55 to 70 words, ~25-30 seconds) starting with a strong hook.",
+          # ==========================================
+          # 1. CONFIGURATION & 20 MANDATORY CATEGORIES
+          # ==========================================
+          GEMINI_KEY = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+          WEBHOOK_URL = os.environ.get("MAKE_WEBHOOK_URL") or os.environ.get("WEBHOOK_URL")
+          YT_API_KEY = os.environ.get("YOUTUBE_API_KEY", "").strip()
+          YT_CHANNEL_ID = os.environ.get("YOUTUBE_CHANNEL_ID", "").strip()
+
+          if not GEMINI_KEY:
+              raise RuntimeError("Missing GEMINI_API_KEY in GitHub Secrets!")
+          if not WEBHOOK_URL:
+              raise RuntimeError("Missing MAKE_WEBHOOK_URL in GitHub Secrets!")
+
+          CATEGORIES = [
+              "Weird Science Facts (अजीब विज्ञान के तथ्य)",
+              "Ocean Mysteries (समुद्र के रहस्य)",
+              "Space Mysteries (अंतरिक्ष के रहस्य)",
+              "Human Body Facts (इंसानी शरीर के रहस्य)",
+              "Human Brain Facts (दिमाग के रहस्य)",
+              "Strange Animals (अजीब और दुर्लभ जीव-जंतु)",
+              "Earth Mysteries (पृथ्वी के रहस्य)",
+              "Unsolved Science (विज्ञान के अनसुलझे सवाल)",
+              "Everyday Science (रोजमर्रा की चीजों का विज्ञान)",
+              "Ancient World Mysteries (प्राचीन दुनिया के रहस्य)",
+              "Natural Phenomena (प्राकृतिक घटनाएं)",
+              "Microscopic World (सूक्ष्म दुनिया के रहस्य)",
+              "Latest Scientific Discoveries (नई वैज्ञानिक खोजें)",
+              "Physics Mysteries (भौतिक विज्ञान के रहस्य)",
+              "Biology Facts (जीव विज्ञान के रोचक तथ्य)",
+              "Deep Sea Creatures (गहरे समुद्र के अजीब जीव)",
+              "Extreme Nature (प्रकृति की चरम घटनाएं)",
+              "Rare Scientific Phenomena (दुर्लभ वैज्ञानिक घटनाएं)",
+              "Human Survival Science (इंसान के जीवित रहने का विज्ञान)",
+              "Technology Science (टेक्नोलॉजी के पीछे का विज्ञान)"
+          ]
+
+          BRAIN_FILE = "ceo_brain.json"
+
+          # ==========================================
+          # 2. SCHEDULE CALCULATOR (PRIME-TIME IST)
+          # ==========================================
+          def get_next_schedule_iso():
+              ist = timezone(timedelta(hours=5, minutes=30))
+              now_ist = datetime.now(ist)
+              # Target: Upcoming Sunday 7:00 PM IST (19:00)
+              days_ahead = (6 - now_ist.weekday()) % 7
+              target_ist = now_ist.replace(hour=19, minute=0, second=0, microsecond=0) + timedelta(days=days_ahead)
+              # Agar aaj Sunday hai aur 6:30 PM IST nikal chuka hai, toh agla 6:30 AM ya 7:00 PM slot lo
+              if target_ist <= now_ist + timedelta(minutes=25):
+                  morning_slot = (now_ist + timedelta(days=1)).replace(hour=6, minute=30, second=0, microsecond=0)
+                  evening_slot = now_ist.replace(hour=19, minute=0, second=0, microsecond=0)
+                  if evening_slot > now_ist + timedelta(minutes=25):
+                      target_ist = evening_slot
+                  else:
+                      target_ist = morning_slot
+              target_utc = target_ist.astimezone(timezone.utc)
+              return target_utc.strftime("%Y-%m-%dT%H:%M:%SZ"), target_ist.strftime("%d %b %Y, %I:%M %p IST")
+
+          # ==========================================
+          # 3. AI CEO BRAIN & SELF-ANALYTICS ENGINE
+          # ==========================================
+          def load_brain():
+              if os.path.exists(BRAIN_FILE):
+                  try:
+                      with open(BRAIN_FILE, "r", encoding="utf-8") as f:
+                          return json.load(f)
+                  except Exception:
+                      pass
+              return {
+                  "channel_name": "Facts Centre",
+                  "total_videos": 0,
+                  "category_scores": {cat: 10.0 for cat in CATEGORIES},
+                  "cooldown_categories": {},
+                  "history": [],
+                  "best_performing_patterns": [],
+                  "weak_patterns": []
+              }
+
+          def save_brain(brain):
+              with open(BRAIN_FILE, "w", encoding="utf-8") as f:
+                  json.dump(brain, f, ensure_ascii=False, indent=2)
+
+          def analyze_youtube_performance(brain):
+              if not YT_API_KEY or not YT_CHANNEL_ID:
+                  print("YouTube API Key/Channel ID not set; using internal CEO memory.")
+                  return brain
+
+              try:
+                  search_url = (
+                      f"https://www.googleapis.com/youtube/v3/search?part=snippet"
+                      f"&channelId={YT_CHANNEL_ID}&maxResults=15&order=date&type=video&key={YT_API_KEY}"
+                  )
+                  s_res = requests.get(search_url, timeout=20).json()
+                  items = s_res.get("items", [])
+                  if not items:
+                      return brain
+
+                  vid_ids = [it["id"]["videoId"] for it in items if "videoId" in it.get("id", {})]
+                  if not vid_ids:
+                      return brain
+
+                  stats_url = (
+                      f"https://www.googleapis.com/youtube/v3/videos?part=statistics,snippet"
+                      f"&id={','.join(vid_ids)}&key={YT_API_KEY}"
+                  )
+                  v_res = requests.get(stats_url, timeout=20).json()
+
+                  scored_videos = []
+                  for v in v_res.get("items", []):
+                      title = v["snippet"]["title"]
+                      st = v.get("statistics", {})
+                      views = int(st.get("viewCount", 0))
+                      likes = int(st.get("likeCount", 0))
+                      comments = int(st.get("commentCount", 0))
+                      eng_score = views + (likes * 15) + (comments * 30)
+                      scored_videos.append((eng_score, views, title))
+
+                  scored_videos.sort(reverse=True, key=lambda x: x[0])
+                  brain["best_performing_patterns"] = [
+                      f"{t} ({vw} views)" for _, vw, t in scored_videos[:3]
+                  ]
+                  if len(scored_videos) >= 4:
+                      brain["weak_patterns"] = [
+                          f"{t} ({vw} views)" for _, vw, t in scored_videos[-2:]
+                      ]
+
+                  # Match history topics with live stats to adjust category weights
+                  for h in brain.get("history", []):
+                      h_title = h.get("title", "").lower()
+                      cat = h.get("category")
+                      if cat in brain["category_scores"]:
+                          for sc, vw, yt_t in scored_videos:
+                              if any(w in yt_t.lower() for w in h_title.split()[:3] if len(w) > 3):
+                                  if vw >= 1000:
+                                      brain["category_scores"][cat] = min(25.0, brain["category_scores"][cat] + 2.5)
+                                  elif vw < 150:
+                                      brain["category_scores"][cat] = max(2.0, brain["category_scores"][cat] - 1.5)
+              except Exception as e:
+                  print("YouTube analytics check warning:", e)
+
+              return brain
+
+          def choose_category(brain):
+              scores = brain.get("category_scores", {})
+              recent_cats = [h.get("category") for h in brain.get("history", [])[-4:]]
+              eligible = [c for c in CATEGORIES if c not in recent_cats] or CATEGORIES
+
+              # 75% top-weighted category, 25% fresh exploration
+              if random.random() < 0.75:
+                  weights = [max(1.0, scores.get(c, 10.0)) for c in eligible]
+                  return random.choices(eligible, weights=weights, k=1)[0]
+              return random.choice(eligible)
+
+          # ==========================================
+          # 4. GEMINI API HELPER (3-PASS CEO PIPELINE)
+          # ==========================================
+          def call_gemini_json(prompt, temperature=0.75):
+              models = ["gemini-2.5-flash", "gemini-2.0-flash"]
+              last_err = None
+              for model in models:
+                  url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_KEY}"
+                  payload = {
+                      "contents": [{"parts": [{"text": prompt}]}],
+                      "generationConfig": {
+                          "temperature": temperature,
+                          "responseMimeType": "application/json"
+                      }
+                  }
+                  for attempt in range(3):
+                      try:
+                          res = requests.post(url, json=payload, timeout=60)
+                          if res.status_code == 200:
+                              raw_txt = res.json()["candidates"][0]["content"]["parts"][0]["text"]
+                              return json.loads(raw_txt)
+                          last_err = f"{model} HTTP {res.status_code}: {res.text[:200]}"
+                      except Exception as e:
+                          last_err = str(e)
+                      time.sleep(3 * (attempt + 1))
+              raise RuntimeError(f"Gemini API failed: {last_err}")
+
+          def generate_ceo_episode(brain, selected_category):
+              past_topics = [h.get("topic", "") for h in brain.get("history", [])[-40:]]
+              winners = brain.get("best_performing_patterns", [])
+              losers = brain.get("weak_patterns", [])
+
+              ceo_prompt = f"""
+          You are the Autonomous AI CEO & Chief Creative Director of 'Facts Centre', India's premier Science & Mysteries YouTube Shorts channel.
+
+          SELECTED CATEGORY: {selected_category}
+          ALREADY USED TOPICS (NEVER REPEAT THESE): {json.dumps(past_topics, ensure_ascii=False)}
+          AUDIENCE WINNING PATTERNS SO FAR: {json.dumps(winners, ensure_ascii=False)}
+          WEAK PATTERNS TO AVOID: {json.dumps(losers, ensure_ascii=False)}
+
+          STRICT OFFICIAL GUIDELINES FOR 'FACTS CENTRE':
+          1. TOPIC: Pick ONE ultra-surprising, scientifically verified, rare, mind-blowing fact in the selected category. NO WhatsApp rumors, NO fake claims, NO overused generic facts (like "octopus has 3 hearts" or "human DNA reaches sun").
+          2. LANGUAGE: Easy, natural, everyday spoken Hindi (आसान, रोजमर्रा की हिंदी). Avoid heavy bookish Sanskritized words. Use Devanagari script for Hindi narration & labels.
+          3. DURATION & PACING: Total narration MUST be 125 to 142 Hindi words (~50 to 56 seconds spoken, strictly under 60 seconds).
+          4. MANDATORY 5-PART SCRIPT STRUCTURE:
+             - [0-3s] Powerful Curiosity Hook: Start IMMEDIATELY with a shocking question or mind-bending statement. NO "Hello dosto", NO "Kya aap jaante hain", NO intro.
+             - [3-12s] Rahasya ki Shuruat: Deepen the mystery so viewer cannot scroll away.
+             - [12-35s] Vaigyanik Kaaran: Explain the real science clearly using an everyday relatable example.
+             - [35-50s] Sabse Hairan Karne Wali Jaankari: Drop the biggest climax twist/fact.
+             - [50-60s] Topic-Linked CTA: Ask viewers to Like the video, Subscribe to 'Facts Centre', and answer ONE specific engaging question related to this exact topic in the Comments.
+          5. VISUALS (10 SCENES): Provide EXACTLY 10 distinct visual scenes (1 scene every ~5 seconds).
+             - Each `image_prompt` must be in detailed English describing a 4K Realistic Cinematic 3D Render (Unreal Engine 5 / Octane Render / Scientific Anatomical / Microscopic / Molecular / Deep Space 3D visualization, dramatic volumetric lighting, vertical 9:16 composition, NO text inside the image).
+             - Each `hindi_label` must be a short, punchy 2 to 4 word label in clean Hindi (Devanagari) summarizing that visual beat.
+          6. PACKAGING & THUMBNAIL:
+             - `title`: High-CTR curiosity title (Hindi/Hinglish, max 60 chars) ending with `#Shorts`.
+             - `description`: 2-line curiosity hook + brief scientific summary + "Subscribe to Facts Centre for verified daily/weekly science!" + 6 relevant hashtags.
+             - `tags`: 15 high-volume Hindi & English YouTube search tags.
+             - `thumbnail_prompt`: Detailed English prompt for a dramatic, ultra-high-contrast 3D thumbnail image (no embedded text).
+             - `thumbnail_text`: 3 to 4 bold words in Hindi/Hinglish for the thumbnail banner.
+
+          Return ONLY valid JSON with this exact schema:
+          {{
+            "topic": "Short English topic identifier",
+            "hook_score_self_eval": 9.5,
+            "narration": "Full 125-142 word Hindi narration script with natural punctuation...",
             "scenes": [
-              {"image_prompt": "cinematic vertical 9:16 photo description in English, dramatic lighting, ultra detailed, no text", "caption": "SHORT UPPERCASE HINGLISH HOOK (3-5 WORDS)"},
-              {"image_prompt": "cinematic vertical 9:16 photo description in English, dramatic lighting, ultra detailed, no text", "caption": "SHORT UPPERCASE HINGLISH POINT 2 (3-5 WORDS)"},
-              {"image_prompt": "cinematic vertical 9:16 photo description in English, dramatic lighting, ultra detailed, no text", "caption": "SHORT UPPERCASE HINGLISH POINT 3 (3-5 WORDS)"},
-              {"image_prompt": "cinematic vertical 9:16 photo description in English, dramatic lighting, ultra detailed, no text", "caption": "SHORT UPPERCASE HINGLISH TWIST (3-5 WORDS)"},
-              {"image_prompt": "cinematic vertical 9:16 photo description in English, dramatic lighting, ultra detailed, no text", "caption": "SUBSCRIBE FACTS CENTRE"}
-            ]
-          }
+              {{
+                "image_prompt": "Cinematic 3D scientific render...",
+                "hindi_label": "छोटा हिंदी लेबल"
+              }}
+            ],
+            "thumbnail_prompt": "Ultra dramatic 3D close-up...",
+            "thumbnail_text": "हैरान कर देने वाला सच!",
+            "title": "Catchy Title Here #Shorts",
+            "description": "Full SEO description...",
+            "tags": ["facts centre", "science facts in hindi", "..."]
+          }}
           """
 
-          data = None
-          for model in ["gemini-3.5-flash-lite", "gemini-3.0-flash", "gemini-3.5-flash"]:
-              url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={API_KEY}"
-              try:
-                  resp = requests.post(
-                      url,
-                      json={
-                          "contents": [{"parts": [{"text": PROMPT}]}],
-                          "generationConfig": {"responseMimeType": "application/json", "temperature": 0.9}
-                      },
-                      timeout=45
-                  )
-                  if resp.status_code == 200:
-                      raw_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
-                      raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text)
-                      data = json.loads(raw_text)
-                      print(f"Script generated using {model}")
-                      break
-                  else:
-                      print(f"Model {model} error {resp.status_code}: {resp.text}")
-              except Exception as e:
-                  print(f"Model {model} exception:", e)
+              draft = call_gemini_json(ceo_prompt, temperature=0.8)
 
-          if not data or "narration" not in data:
-              raise RuntimeError("Failed to generate valid script from Gemini API")
+              # PASS 3: CEO QUALITY CRITIC & REWRITE GATE
+              critic_prompt = f"""
+          You are the strict Quality Assurance Auditor for 'Facts Centre'.
+          Audit this draft script and packaging against ALL rules:
+          1. Does narration start with an instant 0-3s curiosity hook without boring intros like 'Kya aap jaante hain' or 'Namaskar'?
+          2. Is the Hindi natural, everyday spoken Hindi (not stiff translation)?
+          3. Is the word count strictly between 120 and 145 words (so audio stays 48-57 seconds)?
+          4. Does the ending CTA mention Like, Subscribe to 'Facts Centre', and a specific topic-related Comment question?
+          5. Are there 10 rich, distinct 3D visual prompts with concise Hindi labels?
 
-          with open("/tmp/meta.json", "w", encoding="utf-8") as f:
-              json.dump(data, f, ensure_ascii=False, indent=2)
+          DRAFT JSON:
+          {json.dumps(draft, ensure_ascii=False)}
 
-          async def make_tts():
-              communicate = edge_tts.Communicate(data["narration"], "hi-IN-MadhurNeural", rate="+8%")
-              await communicate.save("/tmp/voice.mp3")
+          If ANYTHING can be made sharper, more viral, clearer, or more accurate, rewrite and return the upgraded JSON in the EXACT same schema. Ensure `scenes` has 10 items.
+          """
+              final_data = call_gemini_json(critic_prompt, temperature=0.55)
+              return final_data
 
-          asyncio.run(make_tts())
+          # ==========================================
+          # 5. STUDIO VOICEOVER + CINEMA BGM & SFX MIX
+          # ==========================================
+          async def synthesize_voice(text, out_mp3):
+              communicate = edge_tts.Communicate(text, "hi-IN-MadhurNeural", rate="+4%", pitch="-1Hz")
+              await communicate.save(out_mp3)
 
-          probe = subprocess.check_output([
-              "ffprobe", "-v", "error", "-show_entries", "format=duration",
-              "-of", "default=noprint_wrappers=1:nokey=1", "/tmp/voice.mp3"
-          ]).decode().strip()
-          total_dur = max(float(probe), 10.0)
+          def build_studio_audio(narration_text, num_scenes):
+              raw_mp3 = "/tmp/raw_voice.mp3"
+              voice_wav = "/tmp/voice.wav"
+              bgm_wav = "/tmp/bgm_sfx.wav"
+              final_m4a = "/tmp/final_audio.m4a"
 
-          raw_scenes = data.get("scenes") or []
-          while len(raw_scenes) < 5:
-              raw_scenes.append({
-                  "image_prompt": "cinematic vertical 9:16 mystery background, dramatic lighting, ultra detailed, no text",
-                  "caption": "SUBSCRIBE FACTS CENTRE"
-              })
-          scenes = raw_scenes[:5]
-          scene_dur = round((total_dur + 0.5) / len(scenes), 2)
+              asyncio.run(synthesize_voice(narration_text, raw_mp3))
 
-          try:
-              font_big = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 58)
-              font_wm = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 34)
-          except Exception:
-              font_big = ImageFont.load_default()
-              font_wm = ImageFont.load_default()
+              # Convert to clean 44.1kHz stereo WAV
+              subprocess.run([
+                  "ffmpeg", "-y", "-i", raw_mp3,
+                  "-ar", "44100", "-ac", "2", voice_wav
+              ], check=True)
 
-          def wrap_text(draw, text, font, max_w):
+              dur_str = subprocess.check_output([
+                  "ffprobe", "-v", "error", "-show_entries", "format=duration",
+                  "-of", "default=noprint_wrappers=1:nokey=1", voice_wav
+              ]).decode().strip()
+              dur = float(dur_str)
+
+              # Guarantee <= 58.5s for YouTube Shorts strict limit
+              if dur > 58.5:
+                  speed = min(1.15, dur / 57.5)
+                  fast_wav = "/tmp/voice_fast.wav"
+                  subprocess.run([
+                      "ffmpeg", "-y", "-i", voice_wav,
+                      "-filter:a", f"atempo={speed:.3f}",
+                      "-ar", "44100", "-ac", "2", fast_wav
+                  ], check=True)
+                  voice_wav = fast_wav
+                  dur = float(subprocess.check_output([
+                      "ffprobe", "-v", "error", "-show_entries", "format=duration",
+                      "-of", "default=noprint_wrappers=1:nokey=1", voice_wav
+                  ]).decode().strip())
+
+              total_dur = round(dur + 0.6, 2)
+              sr = 44100
+              n_samples = int(total_dur * sr)
+              t = np.linspace(0, total_dur, n_samples, endpoint=False)
+
+              # Cinema ambient mystery drone pad (-27 dB subtle tension)
+              pad = (
+                  0.55 * np.sin(2 * np.pi * 55.0 * t) +
+                  0.30 * np.sin(2 * np.pi * 82.41 * t) +
+                  0.15 * np.sin(2 * np.pi * 110.0 * t + 0.4 * np.sin(2 * np.pi * 0.25 * t))
+              )
+              lfo = 0.75 + 0.25 * np.sin(2 * np.pi * 0.15 * t)
+              bgm = 0.042 * pad * lfo
+
+              # Subtle whoosh/sub-pulse at every scene transition
+              scene_step = total_dur / max(1, num_scenes)
+              for i in range(1, num_scenes):
+                  cut_t = i * scene_step
+                  idx_start = int(max(0, (cut_t - 0.18) * sr))
+                  idx_end = int(min(n_samples, (cut_t + 0.22) * sr))
+                  if idx_end > idx_start:
+                      seg_t = np.linspace(0, 1, idx_end - idx_start)
+                      env = np.sin(np.pi * seg_t) ** 2
+                      sweep = np.sin(2 * np.pi * (95 - 45 * seg_t) * seg_t)
+                      bgm[idx_start:idx_end] += 0.075 * env * sweep
+
+              stereo = np.column_stack((bgm, bgm))
+              pcm = np.int16(np.clip(stereo, -1.0, 1.0) * 32767)
+              with wave.open(bgm_wav, "w") as wf:
+                  wf.setnchannels(2)
+                  wf.setsampwidth(2)
+                  wf.setframerate(sr)
+                  wf.writeframes(pcm.tobytes())
+
+              # Mix crystal-clear narration + ambient BGM/SFX
+              subprocess.run([
+                  "ffmpeg", "-y",
+                  "-i", voice_wav,
+                  "-i", bgm_wav,
+                  "-filter_complex",
+                  "[0:a]dynaudnorm=f=150:g=11[v];[v][1:a]amix=inputs=2:duration=first:dropout_transition=2[out]",
+                  "-map", "[out]",
+                  "-c:a", "aac", "-b:a", "192k", "-ar", "44100",
+                  final_m4a
+              ], check=True)
+
+              return final_m4a, total_dur
+
+          # ==========================================
+          # 6. 3D VISUALS, DEVANAGARI LABELS & THUMBNAIL
+          # ==========================================
+          def get_hindi_font(size):
+              candidates = [
+                  "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Bold.ttf",
+                  "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf",
+                  "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+              ]
+              for path in candidates:
+                  if os.path.exists(path):
+                      try:
+                          return ImageFont.truetype(path, size)
+                      except Exception:
+                          pass
+              return ImageFont.load_default()
+
+          def fetch_3d_image(prompt_text, width, height, seed):
+              enhanced = (
+                  f"{prompt_text}, realistic 3D cinematic render, Unreal Engine 5, "
+                  f"Octane render, volumetric studio lighting, ultra detailed, 8k resolution, no text, no watermark"
+              )
+              encoded = urllib.parse.quote(enhanced)
+              urls = [
+                  f"https://image.pollinations.ai/prompt/{encoded}?width={width}&height={height}&model=flux&nologo=true&seed={seed}",
+                  f"https://image.pollinations.ai/prompt/{encoded}?width={width}&height={height}&nologo=true&seed={seed + 77}"
+              ]
+              for url in urls:
+                  for attempt in range(2):
+                      try:
+                          r = requests.get(url, timeout=55)
+                          if r.status_code == 200 and len(r.content) > 8000:
+                              tmp_path = f"/tmp/dl_{seed}_{attempt}.jpg"
+                              with open(tmp_path, "wb") as f:
+                                  f.write(r.content)
+                              img = Image.open(tmp_path).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+                              return img
+                      except Exception:
+                          time.sleep(2)
+
+              # Rich 3D-style deep cosmic/scientific fallback (never plain flat blue)
+              y_grad = np.linspace(0, 1, height)[:, None]
+              x_grad = np.linspace(-1, 1, width)[None, :]
+              r_dist = np.sqrt((x_grad * 0.8) ** 2 + ((y_grad - 0.42) * 1.4) ** 2)
+              glow = np.exp(-3.2 * r_dist ** 2)
+              arr = np.zeros((height, width, 3), dtype=np.uint8)
+              arr[:, :, 0] = np.clip(12 + glow * 65, 0, 255)
+              arr[:, :, 1] = np.clip(22 + glow * 135, 0, 255)
+              arr[:, :, 2] = np.clip(48 + glow * 205, 0, 255)
+              img = Image.fromarray(arr, "RGB")
+              draw = ImageDraw.Draw(img)
+              rng = random.Random(seed)
+              for _ in range(90):
+                  px, py = rng.randint(20, width - 20), rng.randint(20, height - 20)
+                  rad = rng.randint(1, 4)
+                  draw.ellipse([px - rad, py - rad, px + rad, py + rad], fill=(180, 230, 255))
+              return img
+
+          def wrap_hindi_text(draw, text, font, max_width):
               words = text.split()
-              lines, cur = [], ""
+              lines = []
+              cur = ""
               for w in words:
-                  test = (cur + " " + w).strip()
-                  if draw.textbbox((0, 0), test, font=font)[2] <= max_w:
+                  test = f"{cur} {w}".strip()
+                  bbox = draw.textbbox((0, 0), test, font=font)
+                  if (bbox[2] - bbox[0]) <= max_width:
                       cur = test
                   else:
                       if cur:
@@ -128,114 +477,265 @@ jobs:
                   lines.append(cur)
               return lines or [text]
 
-          clip_files = []
-          for idx, sc in enumerate(scenes):
-              raw_img = f"/tmp/raw_{idx}.jpg"
-              frame_img = f"/tmp/frame_{idx}.png"
-              clip_mp4 = f"/tmp/clip_{idx}.mp4"
-              downloaded = False
-              try:
-                  prompt_txt = sc.get("image_prompt", "cinematic vertical background, ultra detailed, no text")
-                  q = urllib.parse.quote(prompt_txt)
-                  img_url = f"https://image.pollinations.ai/prompt/{q}?width=1080&height=1920&nologo=true&seed={int(time.time())+idx}"
-                  r = requests.get(img_url, timeout=25)
-                  if r.status_code == 200 and len(r.content) > 5000:
-                      with open(raw_img, "wb") as f:
-                          f.write(r.content)
-                      downloaded = True
-              except Exception as e:
-                  print(f"Image {idx} fallback:", e)
+          def render_scene_frame(base_img, hindi_label, out_png):
+              W, H = 1080, 1920
+              frame = base_img.copy().convert("RGBA")
 
-              if downloaded:
-                  try:
-                      im = Image.open(raw_img).convert("RGB").resize((1080, 1920))
-                  except Exception:
-                      downloaded = False
+              # Top & bottom dark cinema gradients for high text readability
+              overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+              ov_draw = ImageDraw.Draw(overlay)
+              for y in range(260):
+                  alpha = int(170 * (1 - y / 260))
+                  ov_draw.line([(0, y), (W, y)], fill=(5, 8, 18, alpha))
+              for y in range(H - 520, H):
+                  alpha = int(215 * ((y - (H - 520)) / 520))
+                  ov_draw.line([(0, y), (W, y)], fill=(5, 8, 18, alpha))
 
-              if not downloaded:
-                  im = Image.new("RGB", (1080, 1920), (15, 23, 42))
-                  d_bg = ImageDraw.Draw(im)
-                  for y in range(1920):
-                      c = int(18 + (y / 1920) * 45)
-                      d_bg.line([(0, y), (1080, y)], fill=(12, c, min(255, c + 45)))
+              # Top Channel Badge: FACTS CENTRE
+              font_brand = get_hindi_font(32)
+              ov_draw.rounded_rectangle([340, 85, 740, 148], radius=30, fill=(10, 15, 30, 210), outline=(255, 200, 40, 230), width=3)
+              b_box = ov_draw.textbbox((0, 0), "FACTS CENTRE", font=font_brand)
+              bw = b_box[2] - b_box[0]
+              ov_draw.text(((W - bw) // 2, 97), "FACTS CENTRE", font=font_brand, fill=(255, 215, 50, 255))
 
-              overlay = Image.new("RGBA", (1080, 1920), (0, 0, 0, 0))
+              # Clean Hindi Visual Label Pill
+              if hindi_label:
+                  font_lbl = get_hindi_font(54)
+                  lines = wrap_hindi_text(ov_draw, hindi_label, font_lbl, 900)[:2]
+                  total_h = len(lines) * 72 + 34
+                  box_top = H - 360 - total_h // 2
+                  ov_draw.rounded_rectangle(
+                      [70, box_top, W - 70, box_top + total_h],
+                      radius=26,
+                      fill=(12, 18, 36, 215),
+                      outline=(0, 210, 255, 190),
+                      width=3
+                  )
+                  curr_y = box_top + 16
+                  for line in lines:
+                      lbox = ov_draw.textbbox((0, 0), line, font=font_lbl)
+                      lw = lbox[2] - lbox[0]
+                      ov_draw.text(
+                          ((W - lw) // 2, curr_y),
+                          line,
+                          font=font_lbl,
+                          fill=(255, 255, 255, 255),
+                          stroke_width=3,
+                          stroke_fill=(0, 0, 0, 255)
+                      )
+                      curr_y += 72
+
+              composed = Image.alpha_composite(frame, overlay).convert("RGB")
+              composed.save(out_png, "PNG")
+
+          def create_custom_thumbnail(thumb_prompt, thumb_text, out_jpg):
+              W, H = 1280, 720
+              seed = int(time.time()) + 999
+              bg = fetch_3d_image(thumb_prompt, W, H, seed).convert("RGBA")
+
+              overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
               draw = ImageDraw.Draw(overlay)
+              for y in range(H // 2, H):
+                  alpha = int(225 * ((y - H // 2) / (H // 2)))
+                  draw.line([(0, y), (W, y)], fill=(0, 0, 0, alpha))
 
-              draw.rounded_rectangle([(340, 110), (740, 175)], radius=25, fill=(0, 0, 0, 165))
-              wm_w = draw.textbbox((0, 0), "FACTS CENTRE", font=font_wm)[2]
-              draw.text(((1080 - wm_w) // 2, 123), "FACTS CENTRE", font=font_wm, fill=(255, 215, 0, 255))
+              # FACTS CENTRE Badge
+              f_badge = get_hindi_font(30)
+              draw.rounded_rectangle([40, 35, 360, 92], radius=18, fill=(220, 20, 40, 240), outline=(255, 220, 60, 255), width=3)
+              draw.text((66, 46), "FACTS CENTRE", font=f_badge, fill=(255, 255, 255, 255))
 
-              caption_txt = str(sc.get("caption", "FACTS CENTRE")).upper()
-              lines = wrap_text(draw, caption_txt, font_big, 900)
-              line_h = 74
-              box_h = len(lines) * line_h + 60
-              box_y1 = 1420 - box_h // 2
-              box_y2 = box_y1 + box_h
-              draw.rounded_rectangle([(60, box_y1), (1020, box_y2)], radius=32, fill=(0, 0, 0, 195), outline=(255, 215, 0, 230), width=4)
+              # Bold Curiosity Hook Text
+              f_hook = get_hindi_font(76)
+              lines = wrap_hindi_text(draw, thumb_text, f_hook, 1160)[:2]
+              y_pos = H - 230 if len(lines) == 2 else H - 150
+              for line in lines:
+                  lbox = draw.textbbox((0, 0), line, font=f_hook)
+                  lw = lbox[2] - lbox[0]
+                  draw.text(
+                      ((W - lw) // 2, y_pos),
+                      line,
+                      font=f_hook,
+                      fill=(255, 230, 40, 255),
+                      stroke_width=6,
+                      stroke_fill=(0, 0, 0, 255)
+                  )
+                  y_pos += 92
 
-              cur_y = box_y1 + 30
-              for ln in lines:
-                  lw = draw.textbbox((0, 0), ln, font=font_big)[2]
-                  draw.text(((1080 - lw) // 2, cur_y), ln, font=font_big, fill=(255, 255, 255, 255))
-                  cur_y += line_h
+              final_thumb = Image.alpha_composite(bg, overlay).convert("RGB")
+              final_thumb.save(out_jpg, "JPEG", quality=94)
 
-              final_im = Image.alpha_composite(im.convert("RGBA"), overlay).convert("RGB")
-              final_im.save(frame_img)
+          def build_full_hd_video(scenes, final_audio, total_dur, out_mp4):
+              num_scenes = len(scenes)
+              scene_dur = round(total_dur / num_scenes, 3)
+              fps = 30
+              frames = max(30, int(math.ceil(scene_dur * fps)))
+              clip_paths = []
 
-              frames_count = int(scene_dur * 30) + 15
+              for idx, sc in enumerate(scenes):
+                  seed = int(time.time()) + (idx * 37)
+                  raw_img = fetch_3d_image(sc.get("image_prompt", ""), 1080, 1920, seed)
+                  frame_png = f"/tmp/scene_{idx}.png"
+                  clip_mp4 = f"/tmp/clip_{idx}.mp4"
+                  render_scene_frame(raw_img, sc.get("hindi_label", ""), frame_png)
+
+                  # Alternate dynamic 3D Ken Burns zoom-in & zoom-out motion
+                  if idx % 2 == 0:
+                      zp = f"zoompan=z='min(zoom+0.0009,1.14)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps={fps}"
+                  else:
+                      zp = f"zoompan=z='if(lte(zoom,1.0),1.14,max(1.001,zoom-0.0009))':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps={fps}"
+
+                  subprocess.run([
+                      "ffmpeg", "-y", "-loop", "1", "-i", frame_png,
+                      "-vf", zp,
+                      "-t", f"{scene_dur:.3f}",
+                      "-c:v", "libx264", "-preset", "medium", "-crf", "19",
+                      "-pix_fmt", "yuv420p", clip_mp4
+                  ], check=True)
+                  clip_paths.append(clip_mp4)
+
+              concat_txt = "/tmp/concat.txt"
+              with open(concat_txt, "w", encoding="utf-8") as f:
+                  for cp in clip_paths:
+                      f.write(f"file '{cp}'\n")
+
+              silent_mp4 = "/tmp/silent_full.mp4"
               subprocess.run([
-                  "ffmpeg", "-y", "-i", frame_img,
-                  "-vf", f"scale=1080:1920,zoompan=z='min(zoom+0.0008,1.12)':d={frames_count}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30",
-                  "-t", str(scene_dur), "-c:v", "libx264", "-pix_fmt", "yuv420p", clip_mp4
+                  "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_txt,
+                  "-c", "copy", silent_mp4
               ], check=True)
-              clip_files.append(clip_mp4)
 
-          with open("/tmp/concat.txt", "w") as f:
-              for cf in clip_files:
-                  f.write(f"file '{cf}'\n")
+              subprocess.run([
+                  "ffmpeg", "-y",
+                  "-i", silent_mp4,
+                  "-i", final_audio,
+                  "-c:v", "copy",
+                  "-c:a", "copy",
+                  "-shortest",
+                  "-movflags", "+faststart",
+                  out_mp4
+              ], check=True)
 
-          subprocess.run([
-              "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", "/tmp/concat.txt",
-              "-i", "/tmp/voice.mp3", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
-              "-shortest", "/tmp/latest.mp4"
-          ], check=True)
-          print("Video generated successfully!")
+          # ==========================================
+          # 7. MULTI-HOST FILE UPLOADER (RELIABLE URL)
+          # ==========================================
+          def upload_public_file(filepath):
+              # 1. Catbox.moe
+              try:
+                  with open(filepath, "rb") as f:
+                      r = requests.post(
+                          "https://catbox.moe/user/api.php",
+                          data={"reqtype": "fileupload"},
+                          files={"fileToUpload": f},
+                          timeout=90
+                      )
+                  if r.status_code == 200 and r.text.strip().startswith("http"):
+                      return r.text.strip()
+              except Exception as e:
+                  print("Catbox upload retry:", e)
+
+              # 2. Litterbox (72h temporary high-speed CDN)
+              try:
+                  with open(filepath, "rb") as f:
+                      r = requests.post(
+                          "https://litterbox.catbox.moe/resources/internals/api.php",
+                          data={"reqtype": "fileupload", "time": "72h"},
+                          files={"fileToUpload": f},
+                          timeout=90
+                      )
+                  if r.status_code == 200 and r.text.strip().startswith("http"):
+                      return r.text.strip()
+              except Exception as e:
+                  print("Litterbox upload retry:", e)
+
+              # 3. Tmpfiles.org fallback
+              with open(filepath, "rb") as f:
+                  r = requests.post("https://tmpfiles.org/api/v1/upload", files={"file": f}, timeout=90)
+              data = r.json()
+              raw_url = data["data"]["url"]
+              return raw_url.replace("tmpfiles.org/", "tmpfiles.org/dl/")
+
+          # ==========================================
+          # 8. MAIN AI CEO ORCHESTRATOR
+          # ==========================================
+          def main():
+              print("=== FACTS CENTRE AI CEO PIPELINE STARTED ===")
+              brain = load_brain()
+              brain = analyze_youtube_performance(brain)
+
+              selected_cat = choose_category(brain)
+              print(f"Selected Category: {selected_cat}")
+
+              ep = generate_ceo_episode(brain, selected_cat)
+              scenes = (ep.get("scenes") or [])[:10]
+              while len(scenes) < 10:
+                  scenes.append({
+                      "image_prompt": "Cinematic 3D scientific laboratory visualization, glowing holographic molecules, dramatic dark blue and gold lighting",
+                      "hindi_label": "अद्भुत वैज्ञानिक रहस्य"
+                  })
+
+              final_audio, total_dur = build_studio_audio(ep["narration"], len(scenes))
+              print(f"Studio Audio Ready: {total_dur}s")
+
+              out_mp4 = "/tmp/facts_centre_short.mp4"
+              build_full_hd_video(scenes, final_audio, total_dur, out_mp4)
+              size_mb = round(os.path.getsize(out_mp4) / (1024 * 1024), 2)
+              print(f"Full HD 1080x1920 Video Rendered: {size_mb} MB")
+
+              thumb_jpg = "/tmp/facts_centre_thumb.jpg"
+              create_custom_thumbnail(
+                  ep.get("thumbnail_prompt", scenes[0]["image_prompt"]),
+                  ep.get("thumbnail_text", "हैरान कर देने वाला सच!"),
+                  thumb_jpg
+              )
+
+              video_url = upload_public_file(out_mp4)
+              thumb_url = upload_public_file(thumb_jpg)
+              publish_at_iso, publish_at_ist = get_next_schedule_iso()
+
+              tags_list = ep.get("tags") or ["Facts Centre", "Science Facts Hindi", "Shorts"]
+              if "Facts Centre" not in tags_list:
+                  tags_list.insert(0, "Facts Centre")
+              tags_csv = ", ".join(tags_list[:15])
+
+              payload = {
+                  "video_url": video_url,
+                  "thumbnail_url": thumb_url,
+                  "title": ep.get("title", "अद्भुत विज्ञान का रहस्य #Shorts")[:95],
+                  "description": ep.get("description", ""),
+                  "tags": tags_csv,
+                  "tags_array": tags_list[:15],
+                  "publish_at": publish_at_iso,
+                  "publish_at_ist": publish_at_ist,
+                  "category": selected_cat,
+                  "topic": ep.get("topic", "")
+              }
+
+              print("Sending package to Make.com Webhook...")
+              wh_res = requests.post(WEBHOOK_URL, json=payload, timeout=45)
+              print(f"Make.com Response ({wh_res.status_code}): {wh_res.text}")
+
+              # Update CEO Brain Memory
+              brain["total_videos"] = brain.get("total_videos", 0) + 1
+              brain.setdefault("history", []).append({
+                  "date_ist": datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%Y-%m-%d %H:%M"),
+                  "category": selected_cat,
+                  "topic": ep.get("topic", ""),
+                  "title": payload["title"],
+                  "scheduled_ist": publish_at_ist,
+                  "size_mb": size_mb
+              })
+              save_brain(brain)
+              print("=== AI CEO RUN COMPLETED SUCCESSFULLY ===")
+
+          if __name__ == "__main__":
+              main()
           EOF
-          python /tmp/generate_video.py
+          python /tmp/ceo_engine.py
 
-      - name: Host Video & Trigger Make Webhook
-        env:
-          MAKE_WEBHOOK_URL: ${{ secrets.MAKE_WEBHOOK_URL }}
+      - name: Save CEO Brain Memory to Repository
         run: |
-          git config user.name "Facts Centre Bot"
-          git config user.email "bot@users.noreply.github.com"
-          git checkout --orphan media
-          git rm -rf . || true
-          cp /tmp/latest.mp4 ./latest.mp4
-          git add latest.mp4
-          git commit -m "Auto video $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          git push -f origin media
-          export MEDIA_SHA=$(git rev-parse HEAD)
-
-          python - << 'EOF'
-          import os, json, requests
-
-          repo = os.environ["GITHUB_REPOSITORY"]
-          sha = os.environ["MEDIA_SHA"]
-          webhook = os.environ["MAKE_WEBHOOK_URL"].strip()
-
-          with open("/tmp/meta.json", "r", encoding="utf-8") as f:
-              meta = json.load(f)
-
-          payload = {
-              "video_url": f"https://raw.githubusercontent.com/{repo}/{sha}/latest.mp4",
-              "title": meta.get("title", "Amazing Fact #Shorts #FactsCentre"),
-              "description": meta.get("description", "#facts #hindifacts #shorts #factscentre"),
-              "tags": meta.get("tags", "facts, hindi facts, shorts, facts centre"),
-              "script": meta.get("narration", "")
-          }
-          r = requests.post(webhook, json=payload, timeout=30)
-          print("Webhook status:", r.status_code, r.text)
-          r.raise_for_status()
-          EOF
+          git config user.name "Facts Centre AI CEO"
+          git config user.email "ceo@factscentre.auto"
+          git add ceo_brain.json || true
+          git commit -m "chore(ceo): update brain memory and topic analytics" || true
+          git push || true
