@@ -1,6 +1,6 @@
 {
   "channel_name": "Facts Centre",
-  "total_videos": 1,
+  "total_videos": 2,
   "category_scores": {
     "Weird Science Facts (अजीब विज्ञान के तथ्य)": 10.0,
     "Ocean Mysteries (समुद्र के रहस्य)": 10.0,
@@ -31,6 +31,14 @@
       "title": "कंक्रीट से भी मजबूत है इंसान की हड्डी! #Shorts",
       "scheduled_ist": "14 Dec 2026, 06:30 AM IST",
       "size_mb": 9.62
+    },
+    {
+      "date_ist": "2026-12-13 22:35",
+      "category": "Strange Animals (अजीब और दुर्लभ जीव-जंतु)",
+      "topic": "Glass Frog Transparent Skin",
+      "title": "इस मेंढक के अंदर का सब कुछ दिखता है! #Shorts",
+      "scheduled_ist": "14 Dec 2026, 06:30 AM IST",
+      "size_mb": 11.39
     }
   ],
   "best_performing_patterns": [],
