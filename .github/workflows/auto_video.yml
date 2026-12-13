@@ -3,8 +3,8 @@ name: Facts Centre Auto Video
 on:
   workflow_dispatch:
   schedule:
-    - cron: '30 3 * * *'
-    - cron: '30 12 * * *'
+    - cron: '0 1 * * *'
+    - cron: '30 13 * * *'
 
 permissions:
   contents: write
@@ -32,14 +32,14 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           cat << 'EOF' > /tmp/generate_video.py
-          import os, json, time, urllib.parse, subprocess, asyncio, requests, edge_tts
+          import os, re, json, time, urllib.parse, subprocess, asyncio, requests, edge_tts
           from PIL import Image, ImageDraw, ImageFont
 
           API_KEY = os.environ["GEMINI_API_KEY"].strip()
 
           PROMPT = """
           You are a viral Hindi YouTube Shorts scriptwriter for the channel 'Facts Centre'.
-          Generate ONE mind-blowing, lesser-known, 100% true fact in Hindi.
+          Generate ONE mind-blowing, lesser-known, true fact in Hindi.
           Return ONLY valid JSON with these exact keys:
           {
             "title": "Catchy Hindi title under 85 chars with #Shorts #FactsCentre",
@@ -57,25 +57,30 @@ jobs:
           """
 
           data = None
-          for model in ["gemini-2.5-flash", "gemini-2.0-flash"]:
+          for model in ["gemini-3.5-flash-lite", "gemini-3.0-flash", "gemini-3.5-flash"]:
               url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={API_KEY}"
-              resp = requests.post(
-                  url,
-                  json={
-                      "contents": [{"parts": [{"text": PROMPT}]}],
-                      "generationConfig": {"responseMimeType": "application/json", "temperature": 0.9}
-                  },
-                  timeout=45
-              )
-              if resp.status_code == 200:
-                  raw_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-                  data = json.loads(raw_text)
-                  break
-              else:
-                  print(f"Model {model} error {resp.status_code}: {resp.text}")
+              try:
+                  resp = requests.post(
+                      url,
+                      json={
+                          "contents": [{"parts": [{"text": PROMPT}]}],
+                          "generationConfig": {"responseMimeType": "application/json", "temperature": 0.9}
+                      },
+                      timeout=45
+                  )
+                  if resp.status_code == 200:
+                      raw_text = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+                      raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text)
+                      data = json.loads(raw_text)
+                      print(f"Script generated using {model}")
+                      break
+                  else:
+                      print(f"Model {model} error {resp.status_code}: {resp.text}")
+              except Exception as e:
+                  print(f"Model {model} exception:", e)
 
-          if not data:
-              raise RuntimeError("Failed to generate script from Gemini API")
+          if not data or "narration" not in data:
+              raise RuntimeError("Failed to generate valid script from Gemini API")
 
           with open("/tmp/meta.json", "w", encoding="utf-8") as f:
               json.dump(data, f, ensure_ascii=False, indent=2)
@@ -90,12 +95,23 @@ jobs:
               "ffprobe", "-v", "error", "-show_entries", "format=duration",
               "-of", "default=noprint_wrappers=1:nokey=1", "/tmp/voice.mp3"
           ]).decode().strip()
-          total_dur = float(probe)
-          scenes = data["scenes"][:5]
-          scene_dur = round(total_dur / len(scenes), 2)
+          total_dur = max(float(probe), 10.0)
 
-          font_big = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 58)
-          font_wm = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 34)
+          raw_scenes = data.get("scenes") or []
+          while len(raw_scenes) < 5:
+              raw_scenes.append({
+                  "image_prompt": "cinematic vertical 9:16 mystery background, dramatic lighting, ultra detailed, no text",
+                  "caption": "SUBSCRIBE FACTS CENTRE"
+              })
+          scenes = raw_scenes[:5]
+          scene_dur = round((total_dur + 0.5) / len(scenes), 2)
+
+          try:
+              font_big = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 58)
+              font_wm = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 34)
+          except Exception:
+              font_big = ImageFont.load_default()
+              font_wm = ImageFont.load_default()
 
           def wrap_text(draw, text, font, max_w):
               words = text.split()
@@ -110,7 +126,7 @@ jobs:
                       cur = w
               if cur:
                   lines.append(cur)
-              return lines
+              return lines or [text]
 
           clip_files = []
           for idx, sc in enumerate(scenes):
@@ -119,7 +135,8 @@ jobs:
               clip_mp4 = f"/tmp/clip_{idx}.mp4"
               downloaded = False
               try:
-                  q = urllib.parse.quote(sc["image_prompt"])
+                  prompt_txt = sc.get("image_prompt", "cinematic vertical background, ultra detailed, no text")
+                  q = urllib.parse.quote(prompt_txt)
                   img_url = f"https://image.pollinations.ai/prompt/{q}?width=1080&height=1920&nologo=true&seed={int(time.time())+idx}"
                   r = requests.get(img_url, timeout=25)
                   if r.status_code == 200 and len(r.content) > 5000:
@@ -149,7 +166,8 @@ jobs:
               wm_w = draw.textbbox((0, 0), "FACTS CENTRE", font=font_wm)[2]
               draw.text(((1080 - wm_w) // 2, 123), "FACTS CENTRE", font=font_wm, fill=(255, 215, 0, 255))
 
-              lines = wrap_text(draw, sc["caption"].upper(), font_big, 900)
+              caption_txt = str(sc.get("caption", "FACTS CENTRE")).upper()
+              lines = wrap_text(draw, caption_txt, font_big, 900)
               line_h = 74
               box_h = len(lines) * line_h + 60
               box_y1 = 1420 - box_h // 2
@@ -165,9 +183,9 @@ jobs:
               final_im = Image.alpha_composite(im.convert("RGBA"), overlay).convert("RGB")
               final_im.save(frame_img)
 
-              frames_count = int(scene_dur * 30) + 10
+              frames_count = int(scene_dur * 30) + 15
               subprocess.run([
-                  "ffmpeg", "-y", "-loop", "1", "-i", frame_img,
+                  "ffmpeg", "-y", "-i", frame_img,
                   "-vf", f"scale=1080:1920,zoompan=z='min(zoom+0.0008,1.12)':d={frames_count}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30",
                   "-t", str(scene_dur), "-c:v", "libx264", "-pix_fmt", "yuv420p", clip_mp4
               ], check=True)
@@ -212,10 +230,10 @@ jobs:
 
           payload = {
               "video_url": f"https://raw.githubusercontent.com/{repo}/{sha}/latest.mp4",
-              "title": meta["title"],
-              "description": meta["description"],
-              "tags": meta["tags"],
-              "script": meta["narration"]
+              "title": meta.get("title", "Amazing Fact #Shorts #FactsCentre"),
+              "description": meta.get("description", "#facts #hindifacts #shorts #factscentre"),
+              "tags": meta.get("tags", "facts, hindi facts, shorts, facts centre"),
+              "script": meta.get("narration", "")
           }
           r = requests.post(webhook, json=payload, timeout=30)
           print("Webhook status:", r.status_code, r.text)
