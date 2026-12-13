@@ -1,0 +1,38 @@
+{
+  "channel_name": "Facts Centre",
+  "total_videos": 1,
+  "category_scores": {
+    "Weird Science Facts (अजीब विज्ञान के तथ्य)": 10.0,
+    "Ocean Mysteries (समुद्र के रहस्य)": 10.0,
+    "Space Mysteries (अंतरिक्ष के रहस्य)": 10.0,
+    "Human Body Facts (इंसानी शरीर के रहस्य)": 10.0,
+    "Human Brain Facts (दिमाग के रहस्य)": 10.0,
+    "Strange Animals (अजीब और दुर्लभ जीव-जंतु)": 10.0,
+    "Earth Mysteries (पृथ्वी के रहस्य)": 10.0,
+    "Unsolved Science (विज्ञान के अनसुलझे सवाल)": 10.0,
+    "Everyday Science (रोजमर्रा की चीजों का विज्ञान)": 10.0,
+    "Ancient World Mysteries (प्राचीन दुनिया के रहस्य)": 10.0,
+    "Natural Phenomena (प्राकृतिक घटनाएं)": 10.0,
+    "Microscopic World (सूक्ष्म दुनिया के रहस्य)": 10.0,
+    "Latest Scientific Discoveries (नई वैज्ञानिक खोजें)": 10.0,
+    "Physics Mysteries (भौतिक विज्ञान के रहस्य)": 10.0,
+    "Biology Facts (जीव विज्ञान के रोचक तथ्य)": 10.0,
+    "Deep Sea Creatures (गहरे समुद्र के अजीब जीव)": 10.0,
+    "Extreme Nature (प्रकृति की चरम घटनाएं)": 10.0,
+    "Rare Scientific Phenomena (दुर्लभ वैज्ञानिक घटनाएं)": 10.0,
+    "Human Survival Science (इंसान के जीवित रहने का विज्ञान)": 10.0,
+    "Technology Science (टेक्नोलॉजी के पीछे का विज्ञान)": 10.0
+  },
+  "history": [
+    {
+      "date_ist": "2026-12-13 22:25",
+      "category": "Biology Facts (जीव विज्ञान के रोचक तथ्य)",
+      "topic": "Human Bone Strength vs Concrete",
+      "title": "कंक्रीट से भी मजबूत है इंसान की हड्डी! #Shorts",
+      "scheduled_ist": "14 Dec 2026, 06:30 AM IST",
+      "size_mb": 9.62
+    }
+  ],
+  "best_performing_patterns": [],
+  "weak_patterns": []
+}
