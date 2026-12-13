@@ -36,6 +36,8 @@ jobs:
 
       - name: Run Facts Centre AI CEO Engine
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
           GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
@@ -78,6 +80,8 @@ jobs:
           )
           YT_API_KEY = os.environ.get("YOUTUBE_API_KEY", "").strip()
           YT_CHANNEL_ID = os.environ.get("YOUTUBE_CHANNEL_ID", "").strip()
+          GITHUB_REPO = os.environ.get("GITHUB_REPOSITORY", "").strip()
+          GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
 
           if not GEMINI_KEY:
               raise RuntimeError("Missing GEMINI_API_KEY in GitHub Secrets!")
@@ -383,8 +387,8 @@ jobs:
                   "-of", "default=noprint_wrappers=1:nokey=1", voice_wav
               ]).decode().strip())
 
-              if dur > 58.5:
-                  speed = min(1.15, dur / 57.5)
+              if dur > 58.0:
+                  speed = min(1.15, dur / 57.0)
                   fast_wav = "/tmp/voice_fast.wav"
                   subprocess.run([
                       "ffmpeg", "-y", "-i", voice_wav,
@@ -658,7 +662,7 @@ jobs:
                       "ffmpeg", "-y", "-i", frame_png,
                       "-vf", zp,
                       "-t", f"{scene_dur:.3f}",
-                      "-c:v", "libx264", "-preset", "medium", "-crf", "19",
+                      "-c:v", "libx264", "-preset", "ultrafast", "-crf", "17",
                       "-pix_fmt", "yuv420p", clip_mp4
                   ], check=True)
                   clip_paths.append(clip_mp4)
@@ -668,27 +672,87 @@ jobs:
                   for cp in clip_paths:
                       f.write(f"file '{cp}'\n")
 
-              silent_mp4 = "/tmp/silent_full.mp4"
-              subprocess.run([
-                  "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_txt,
-                  "-c", "copy", silent_mp4
-              ], check=True)
-
+              # Master YouTube-compliant CFR 1080x1920 H.264 + AAC encode
               subprocess.run([
                   "ffmpeg", "-y",
-                  "-i", silent_mp4,
+                  "-f", "concat", "-safe", "0", "-i", concat_txt,
                   "-i", final_audio,
-                  "-c:v", "copy",
-                  "-c:a", "copy",
+                  "-vf", "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
+                  "-c:v", "libx264", "-profile:v", "high", "-level", "4.1",
+                  "-preset", "medium", "-crf", "20",
+                  "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2",
                   "-shortest",
                   "-movflags", "+faststart",
                   out_mp4
               ], check=True)
 
+              probe = json.loads(subprocess.check_output([
+                  "ffprobe", "-v", "error", "-show_streams", "-show_format",
+                  "-of", "json", out_mp4
+              ]).decode())
+              v_streams = [s for s in probe.get("streams", []) if s.get("codec_type") == "video"]
+              if not v_streams:
+                  raise RuntimeError("Rendered MP4 has no valid video stream!")
+              print(f"Verified Master MP4: {v_streams[0].get('width')}x{v_streams[0].get('height')}, codec={v_streams[0].get('codec_name')}")
+
           # ==========================================
-          # 7. MULTI-HOST FILE UPLOADER
+          # 7. VERIFIED GITHUB RELEASE + FALLBACK CDN
           # ==========================================
-          def upload_public_file(filepath):
+          def verify_binary_url(url, expected_type="mp4"):
+              try:
+                  r = requests.get(
+                      url,
+                      headers={"Range": "bytes=0-1023", "User-Agent": "Mozilla/5.0"},
+                      timeout=30,
+                      allow_redirects=True
+                  )
+                  if r.status_code not in (200, 206):
+                      print(f"URL check HTTP {r.status_code} for {url}")
+                      return False
+                  head = r.content[:64]
+                  if expected_type == "mp4":
+                      ok = b"ftyp" in head
+                  else:
+                      ok = head.startswith(b"\xff\xd8\xff")
+                  if not ok:
+                      print(f"URL returned invalid {expected_type} header ({head[:24]!r}) for {url}")
+                  return ok
+              except Exception as e:
+                  print(f"URL verification failed for {url}: {e}")
+                  return False
+
+          def upload_to_github_release(filepath):
+              if not GITHUB_REPO or not GITHUB_TOKEN:
+                  return None
+              tag = "media-delivery"
+              filename = os.path.basename(filepath)
+              try:
+                  chk = subprocess.run(
+                      ["gh", "release", "view", tag, "--repo", GITHUB_REPO],
+                      capture_output=True, text=True
+                  )
+                  if chk.returncode != 0:
+                      subprocess.run([
+                          "gh", "release", "create", tag,
+                          "--repo", GITHUB_REPO,
+                          "--title", "Facts Centre Media Delivery",
+                          "--notes", "Automated rolling media delivery for Make.com"
+                      ], check=True)
+                  subprocess.run([
+                      "gh", "release", "upload", tag, filepath,
+                      "--repo", GITHUB_REPO, "--clobber"
+                  ], check=True)
+                  return f"https://github.com/{GITHUB_REPO}/releases/download/{tag}/{filename}"
+              except Exception as e:
+                  print("GitHub Release upload warning:", e)
+                  return None
+
+          def upload_public_file(filepath, expected_type="mp4"):
+              gh_url = upload_to_github_release(filepath)
+              if gh_url and verify_binary_url(gh_url, expected_type):
+                  print(f"Verified GitHub Release CDN ({expected_type}): {gh_url}")
+                  return gh_url
+
               try:
                   with open(filepath, "rb") as f:
                       r = requests.post(
@@ -697,8 +761,9 @@ jobs:
                           files={"fileToUpload": f},
                           timeout=90
                       )
-                  if r.status_code == 200 and r.text.strip().startswith("http"):
-                      return r.text.strip()
+                  cand = r.text.strip()
+                  if r.status_code == 200 and cand.startswith("http") and verify_binary_url(cand, expected_type):
+                      return cand
               except Exception as e:
                   print("Catbox upload retry:", e)
 
@@ -710,15 +775,19 @@ jobs:
                           files={"fileToUpload": f},
                           timeout=90
                       )
-                  if r.status_code == 200 and r.text.strip().startswith("http"):
-                      return r.text.strip()
+                  cand = r.text.strip()
+                  if r.status_code == 200 and cand.startswith("http") and verify_binary_url(cand, expected_type):
+                      return cand
               except Exception as e:
                   print("Litterbox upload retry:", e)
 
               with open(filepath, "rb") as f:
                   r = requests.post("https://tmpfiles.org/api/v1/upload", files={"file": f}, timeout=90)
               raw_url = r.json()["data"]["url"]
-              return raw_url.replace("tmpfiles.org/", "tmpfiles.org/dl/")
+              cand = raw_url.replace("tmpfiles.org/", "tmpfiles.org/dl/")
+              if verify_binary_url(cand, expected_type):
+                  return cand
+              raise RuntimeError(f"All upload hosts failed binary verification for {filepath}")
 
           # ==========================================
           # 8. MAIN AI CEO ORCHESTRATOR
@@ -754,8 +823,8 @@ jobs:
                   thumb_jpg
               )
 
-              video_url = upload_public_file(out_mp4)
-              thumb_url = upload_public_file(thumb_jpg)
+              video_url = upload_public_file(out_mp4, "mp4")
+              thumb_url = upload_public_file(thumb_jpg, "jpg")
               publish_at_iso, publish_at_ist = get_next_schedule_iso()
 
               tags_list = ep.get("tags") or ["Facts Centre", "Science Facts Hindi", "Shorts"]
@@ -776,7 +845,7 @@ jobs:
                   "topic": ep.get("topic", "")
               }
 
-              print("Sending package to Make.com Webhook...")
+              print("Sending verified package to Make.com Webhook...")
               wh_res = requests.post(WEBHOOK_URL, json=payload, timeout=45)
               print(f"Make.com Response ({wh_res.status_code}): {wh_res.text}")
 
