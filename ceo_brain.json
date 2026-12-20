@@ -1,6 +1,6 @@
 {
   "channel_name": "Facts Centre",
-  "total_videos": 2,
+  "total_videos": 3,
   "category_scores": {
     "Weird Science Facts (अजीब विज्ञान के तथ्य)": 10.0,
     "Ocean Mysteries (समुद्र के रहस्य)": 10.0,
@@ -39,6 +39,14 @@
       "title": "इस मेंढक के अंदर का सब कुछ दिखता है! #Shorts",
       "scheduled_ist": "14 Dec 2026, 06:30 AM IST",
       "size_mb": 11.39
+    },
+    {
+      "date_ist": "2026-12-20 19:00",
+      "category": "Human Brain Facts (दिमाग के रहस्य)",
+      "topic": "Brain Generates Electricity to Power Light Bulb",
+      "title": "दिमाग पैदा करता है बिजली! ⚡ Brain Power #Shorts",
+      "scheduled_ist": "21 Dec 2026, 06:30 AM IST",
+      "size_mb": 11.36
     }
   ],
   "best_performing_patterns": [],
